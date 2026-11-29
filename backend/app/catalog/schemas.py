@@ -21,6 +21,8 @@ class ServiceResponse(BaseModel):
     duration_minutes: int
     is_active: bool
 
+    model_config = {"from_attributes": True}
+
 
 class MasterCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
@@ -35,3 +37,5 @@ class MasterResponse(BaseModel):
     id: int
     name: str
     is_active: bool
+
+    model_config = {"from_attributes": True}

@@ -1,5 +1,31 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import {
+  createMaster,
+  createService,
+  deleteMaster,
+  deleteService,
+  getMasters,
+  getServices,
+  updateMaster,
+  updateService,
+} from "./api/catalog";
+import {
+  addClosedPeriod,
+  getClosedPeriods,
+  removeClosedPeriod,
+  getWorkSchedule,
+  saveWorkSchedule,
+} from "./api/schedule";
+import {
+  cancelClientBooking,
+  cancelStaffBooking,
+  createBooking,
+  createStaffBooking,
+  getSlots,
+  getStaffBookings,
+  updateStaffBooking,
+} from "./api/bookings";
 
 type Hall = "Мужской зал" | "Женский зал";
 type Service = { id: number; name: string; duration: string; price: number; hall: Hall };
@@ -20,29 +46,10 @@ type Booking = {
 type WorkDay = { day: string; start: string; end: string; breakStart: string; breakEnd: string; isDayOff: boolean };
 type ClosedPeriod = { id: number; date: string; start: string; end: string };
 
-const initialServices: Service[] = [
-  { id: 1, name: "Мужская стрижка", duration: "60 минут", price: 3000, hall: "Мужской зал" },
-  { id: 2, name: "Стрижка машинкой", duration: "30 минут", price: 2000, hall: "Мужской зал" },
-  { id: 3, name: "Стрижка и оформление бороды", duration: "90 минут", price: 5000, hall: "Мужской зал" },
-  { id: 4, name: "Женская стрижка", duration: "60 минут", price: 5000, hall: "Женский зал" },
-  { id: 5, name: "Стрижка и укладка", duration: "90 минут", price: 7000, hall: "Женский зал" },
-  { id: 6, name: "Укладка волос", duration: "45 минут", price: 4000, hall: "Женский зал" },
-];
-const initialMasters: Master[] = [
-  { id: 1, name: "Алексей", position: "Мужские стрижки", specialization: "Мужские стрижки" },
-  { id: 2, name: "Алия", position: "Женские стрижки", specialization: "Женские стрижки" },
-];
 function formatPrice(price: number): string {
   return `${price.toLocaleString("ru-RU")} ₸`;
 }
 
-const initialBookings: Booking[] = [
-  { id: 4, code: bookingCode, client: "Данияр", phone: "+7 (700) 000-00-01", service: "Мужская стрижка", master: "Алексей", date: "2026-10-05", time: "10:00", endTime: "11:00", status: "Подтверждена" },
-  { id: 5, code: bookingCode, client: "Аружан", phone: "+7 (700) 000-00-02", service: "Женская стрижка", master: "Алия", date: "2026-10-05", time: "11:30", endTime: "12:30", status: "Подтверждена" },
-  { id: 1, code: bookingCode, client: "Данияр", phone: "+7 (700) 000-00-01", service: "Мужская стрижка", master: "Алексей", date: "2026-10-21", time: "10:00", endTime: "11:00", status: "Подтверждена" },
-  { id: 2, code: bookingCode, client: "Аружан", phone: "+7 (700) 000-00-02", service: "Стрижка машинкой", master: "Алия", date: "2026-10-21", time: "11:30", endTime: "12:00", status: "Подтверждена" },
-  { id: 3, code: bookingCode, client: "Тимур", phone: "+7 (700) 000-00-03", service: "Женская стрижка", master: "Алексей", date: "2026-10-22", time: "14:00", endTime: "15:00", status: "Подтверждена" },
-];
 function normalizePhone(phone: string): string {
   return phone.replace(/\D/g, "");
 }
@@ -130,15 +137,20 @@ function BookingPage({ services, masters, onCreate }: { services: Service[]; mas
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [error, setError] = useState("");
+  const [availableTimes, setAvailableTimes] = useState<string[]>([]);
   const hasMissingFields = !serviceId || !masterId || !date || !time || !name.trim() || !phone.trim();
-  const selectedService = services.find((item) => item.id === Number(serviceId));
-  const selectedDate = dates.find((item) => item.value === date);
   const showRequiredError = Boolean(error) && hasMissingFields;
-  const availableTimes = selectedDate
-    ? getAvailableTimes(selectedDate.day, selectedService ? Number.parseInt(selectedService.duration, 10) : 60)
-    : [];
+  useEffect(() => {
+    setAvailableTimes([]);
+    setTime("");
+    if (serviceId && masterId && date) {
+      void getSlots(Number(masterId), Number(serviceId), date)
+        .then((result) => setAvailableTimes(result.slots.map((slot) => slot.slice(11, 16))))
+        .catch(() => setAvailableTimes([]));
+    }
+  }, [serviceId, masterId, date]);
 
-  function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const service = services.find((item) => item.id === Number(serviceId));
     const master = masters.find((item) => item.id === Number(masterId));
@@ -146,13 +158,34 @@ function BookingPage({ services, masters, onCreate }: { services: Service[]; mas
       setError("Заполните обязательные поля");
       return;
     }
-    const booking: Booking = {
-      id: Date.now(), code: "BK-104582", client: name.trim(), phone: phone.trim(),
-      service: service.name, master: master.name, date, time,
-      endTime: addMinutesToTime(time, Number.parseInt(service.duration, 10)), status: "Подтверждена",
-    };
-    onCreate(booking);
-    navigate("/booking/success", { state: { booking } });
+    try {
+      const created = await createBooking({
+        master_id: Number(masterId),
+        service_id: Number(serviceId),
+        client_name: name.trim(),
+        phone: phone.trim(),
+        starts_at: `${date}T${time}:00`,
+      });
+      const raw = created as unknown as Record<string, unknown>;
+      const startsAt = String(raw.starts_at);
+      const endsAt = String(raw.ends_at);
+      const booking: Booking = {
+        id: Number(raw.id),
+        code: String(raw.code),
+        client: name.trim(),
+        phone: phone.trim(),
+        service: service.name,
+        master: master.name,
+        date: startsAt.slice(0, 10),
+        time: startsAt.slice(11, 16),
+        endTime: endsAt.slice(11, 16),
+        status: "Подтверждена",
+      };
+      onCreate(booking);
+      navigate("/booking/success", { state: { booking } });
+    } catch {
+      setError("Выбранное время недоступно");
+    }
   }
 
   return (
@@ -213,7 +246,7 @@ function BookingSuccess() {
   return <main className="container narrow"><section className="card success-card"><span className="success-icon">✓</span><div className="eyebrow">ГОТОВО</div><h1>Запись создана</h1><div className="booking-detail-grid success-details"><Detail label="Услуга" value={booking.service} /><Detail label="Мастер" value={booking.master} /><Detail label="Дата" value={formatDate(booking.date)} /><Detail label="Время" value={booking.time} /></div><p>Код записи</p><strong className="booking-code">{booking.code}</strong><p className="success-note">Сохраните код: он понадобится для поиска и отмены записи</p><div className="success-actions"><Link className="button" to="/my-bookings">Мои записи</Link><Link className="button button-outline" to="/">На главную</Link></div></section></main>;
 }
 
-function MyBookings({ bookings, onCancel }: { bookings: Booking[]; onCancel: (id: number) => void }) {
+function MyBookings({ bookings, onCancel }: { bookings: Booking[]; onCancel: (booking: Booking) => void }) {
   const [phone, setPhone] = useState("");
   const [code, setCode] = useState("");
   const [searched, setSearched] = useState(false);
@@ -231,7 +264,7 @@ function MyBookings({ bookings, onCancel }: { bookings: Booking[]; onCancel: (id
 
   function confirmCancellation() {
     if (!pendingCancellation) return;
-    onCancel(pendingCancellation.id);
+    onCancel(pendingCancellation);
     setFound({ ...pendingCancellation, status: "Отменена" });
     setPendingCancellation(null);
     setCancelledMessage(true);
@@ -510,51 +543,206 @@ function NotFound() {
 }
 
 function App() {
-  const [services, setServices] = useState(initialServices);
-  const [masters, setMasters] = useState(initialMasters);
-  const [bookings, setBookings] = useState(initialBookings);
-  const [workDays, setWorkDays] = useState(initialWorkDays);
+  const [services, setServices] = useState<Service[]>([]);
+  const [masters, setMasters] = useState<Master[]>([]);
+  const [bookings, setBookings] = useState<Booking[]>([]);
+  const [workDays, setWorkDays] = useState<WorkDay[]>(initialWorkDays);
   const [closedPeriods, setClosedPeriods] = useState<ClosedPeriod[]>([]);
 
+  useEffect(() => {
+    void Promise.all([getServices(), getMasters()])
+      .then(([apiServices, apiMasters]) => {
+        setServices(apiServices.map((service: Service & { duration_minutes?: number }) => ({
+          ...service,
+          duration: `${service.duration_minutes ?? 60} минут`,
+          hall: service.id <= 3 ? "Мужской зал" : "Женский зал",
+        })));
+        setMasters(apiMasters.map((master: Master) => ({
+          ...master,
+          position: "Сотрудник",
+          specialization: "Парикмахер",
+        })));
+      })
+      .catch(() => {});
+
+    if (localStorage.getItem("staff_token")) {
+      void Promise.all([getStaffBookings(), getWorkSchedule(), getClosedPeriods()])
+        .then(([apiBookings, apiSchedule, apiClosed]) => {
+          setBookings((apiBookings as Array<Record<string, unknown>>).map((booking) => {
+            const startsAt = String(booking.starts_at);
+            const endsAt = String(booking.ends_at);
+            return {
+              id: Number(booking.id),
+              code: String(booking.code),
+              client: String(booking.client_name),
+              phone: String(booking.phone),
+              service: "",
+              master: "",
+              date: startsAt.slice(0, 10),
+              time: startsAt.slice(11, 16),
+              endTime: endsAt.slice(11, 16),
+              status: booking.status === "cancelled" ? "Отменена" : "Подтверждена",
+            };
+          }));
+          setWorkDays((apiSchedule as unknown as Array<Record<string, unknown>>).map((day) => ({
+            day: String(day.day_of_week),
+            start: String(day.work_start ?? ""),
+            end: String(day.work_end ?? ""),
+            breakStart: String(day.break_start ?? ""),
+            breakEnd: String(day.break_end ?? ""),
+            isDayOff: Boolean(day.is_day_off),
+          })));
+          setClosedPeriods((apiClosed as unknown as Array<Record<string, unknown>>).map((period) => ({
+            id: Number(period.id),
+            date: String(period.date),
+            start: String(period.start_time ?? ""),
+            end: String(period.end_time ?? ""),
+          })));
+        })
+        .catch(() => {});
+    }
+  }, []);
+
   function cancelBooking(id: number) {
-    setBookings((current) => current.map((booking) => booking.id === id ? { ...booking, status: "Отменена" } : booking));
+    void cancelStaffBooking(id)
+      .then(() => setBookings((current) => current.map((booking) => booking.id === id ? { ...booking, status: "Отменена" } : booking)))
+      .catch(() => {});
   }
   function editBooking(booking: Booking) {
     const client = window.prompt("Имя клиента", booking.client);
-    if (client?.trim()) setBookings((current) => current.map((item) => item.id === booking.id ? { ...item, client: client.trim() } : item));
+    if (client?.trim()) {
+      void updateStaffBooking(booking.id, { client_name: client.trim() })
+        .then(() => setBookings((current) => current.map((item) => item.id === booking.id ? { ...item, client: client.trim() } : item)))
+        .catch(() => {});
+    }
   }
   function editService(service: Service) {
     const name = window.prompt("Название услуги", service.name);
     if (!name?.trim()) return;
-    setServices((current) => current.map((item) => item.id === service.id ? { ...item, name: name.trim() } : item));
+    void updateService(service.id, { name: name.trim() })
+      .then(() => setServices((current) => current.map((item) => item.id === service.id ? { ...item, name: name.trim() } : item)))
+      .catch(() => {});
   }
   function addService() {
     const name = window.prompt("Название новой услуги");
     if (!name?.trim()) return;
     const hall = window.prompt("Зал услуги: Мужской зал или Женский зал", "Мужской зал");
     if (hall !== "Мужской зал" && hall !== "Женский зал") return;
-    setServices((current) => [...current, { id: Date.now(), name: name.trim(), duration: "60 минут", price: 0, hall }]);
+    void createService({ name: name.trim(), price: 0, duration_minutes: 60 })
+      .then((created) => setServices((current) => [...current, {
+        ...created,
+        duration: "60 минут",
+        hall,
+      }]))
+      .catch(() => {});
   }
   function editMaster(master: Master) {
     const name = window.prompt("Имя мастера", master.name);
-    if (name?.trim()) setMasters((current) => current.map((item) => item.id === master.id ? { ...item, name: name.trim() } : item));
+    if (name?.trim()) {
+      void updateMaster(master.id, { name: name.trim() })
+        .then(() => setMasters((current) => current.map((item) => item.id === master.id ? { ...item, name: name.trim() } : item)))
+        .catch(() => {});
+    }
   }
   function addMaster() {
     const name = window.prompt("Имя нового мастера");
-    if (name?.trim()) setMasters((current) => [...current, { id: Date.now(), name: name.trim(), position: "Должность", specialization: "Специализация мастера" }]);
+    if (name?.trim()) {
+      void createMaster({ name: name.trim() })
+        .then((created) => setMasters((current) => [...current, {
+          ...created,
+          position: "Сотрудник",
+          specialization: "Парикмахер",
+        }]))
+        .catch(() => {});
+    }
   }
 
   return <><Header /><Routes>
     <Route path="/" element={<Home services={services} masters={masters} />} />
     <Route path="/booking" element={<BookingPage services={services} masters={masters} onCreate={(booking) => setBookings((current) => [booking, ...current])} />} />
     <Route path="/booking/success" element={<BookingSuccess />} />
-    <Route path="/my-bookings" element={<MyBookings bookings={bookings} onCancel={cancelBooking} />} />
+    <Route path="/my-bookings" element={<MyBookings bookings={bookings} onCancel={(booking) => {
+      void cancelClientBooking(booking.code, booking.phone)
+        .then(() => setBookings((current) => current.map((item) => item.id === booking.id ? { ...item, status: "Отменена" } : item)))
+        .catch(() => {});
+    }} />} />
     <Route path="/login" element={<Login />} />
     <Route path="/admin/dashboard" element={<AdminDashboard bookings={bookings} />} />
-    <Route path="/admin/bookings" element={<AdminBookings bookings={bookings} services={services} masters={masters} onAdd={(booking) => setBookings((current) => [booking, ...current])} onEdit={editBooking} onCancel={cancelBooking} />} />
-    <Route path="/admin/services" element={<AdminServices services={services} onAdd={addService} onEdit={editService} onDelete={(id) => setServices((current) => current.filter((service) => service.id !== id))} />} />
-    <Route path="/admin/masters" element={<AdminMasters masters={masters} onAdd={addMaster} onEdit={editMaster} onDelete={(id) => setMasters((current) => current.filter((master) => master.id !== id))} />} />
-    <Route path="/admin/schedule" element={<AdminSchedule workDays={workDays} onSave={setWorkDays} closedPeriods={closedPeriods} onAddClosedPeriod={(period) => setClosedPeriods((current) => [...current, period])} onRemoveClosedPeriod={(id) => setClosedPeriods((current) => current.filter((period) => period.id !== id))} />} />
+    <Route path="/admin/bookings" element={<AdminBookings
+      bookings={bookings}
+      services={services}
+      masters={masters}
+      onAdd={(booking) => {
+        const master = masters.find((item) => item.name === booking.master);
+        const service = services.find((item) => item.name === booking.service);
+        if (!master || !service) return;
+        void createStaffBooking({
+          master_id: master.id,
+          service_id: service.id,
+          client_name: booking.client,
+          phone: booking.phone,
+          starts_at: `${booking.date}T${booking.time}:00`,
+        }).then((created) => {
+          const raw = created as unknown as Record<string, unknown>;
+          setBookings((current) => [{
+            id: Number(raw.id),
+            code: String(raw.code),
+            client: String(raw.client_name),
+            phone: String(raw.phone),
+            service: service.name,
+            master: master.name,
+            date: String(raw.starts_at).slice(0, 10),
+            time: String(raw.starts_at).slice(11, 16),
+            endTime: String(raw.ends_at).slice(11, 16),
+            status: "Подтверждена",
+          }, ...current]);
+        }).catch(() => {});
+      }}
+      onEdit={editBooking}
+      onCancel={cancelBooking}
+    />} />
+    <Route path="/admin/services" element={<AdminServices services={services} onAdd={addService} onEdit={editService} onDelete={(id) => {
+      void deleteService(id)
+        .then(() => setServices((current) => current.filter((service) => service.id !== id)))
+        .catch(() => {});
+    }} />} />
+    <Route path="/admin/masters" element={<AdminMasters masters={masters} onAdd={addMaster} onEdit={editMaster} onDelete={(id) => {
+      void deleteMaster(id)
+        .then(() => setMasters((current) => current.filter((master) => master.id !== id)))
+        .catch(() => {});
+    }} />} />
+    <Route path="/admin/schedule" element={<AdminSchedule
+      workDays={workDays}
+      onSave={(days) => {
+        void saveWorkSchedule(days.map((day) => ({
+          day_of_week: day.day,
+          work_start: day.start || null,
+          work_end: day.end || null,
+          break_start: day.breakStart || null,
+          break_end: day.breakEnd || null,
+          is_day_off: day.isDayOff,
+        }))).then(() => setWorkDays(days)).catch(() => {});
+      }}
+      closedPeriods={closedPeriods}
+      onAddClosedPeriod={(period) => {
+        void addClosedPeriod({
+          date: period.date,
+          start_time: period.start || null,
+          end_time: period.end || null,
+          all_day: !period.start && !period.end,
+        }).then((created) => setClosedPeriods((current) => [...current, {
+          id: created.id,
+          date: created.date,
+          start: created.start ?? "",
+          end: created.end ?? "",
+        }])).catch(() => {});
+      }}
+      onRemoveClosedPeriod={(id) => {
+        void removeClosedPeriod(id)
+          .then(() => setClosedPeriods((current) => current.filter((period) => period.id !== id)))
+          .catch(() => {});
+      }}
+    />} />
     <Route path="*" element={<NotFound />} />
   </Routes><Footer /></>;
 }

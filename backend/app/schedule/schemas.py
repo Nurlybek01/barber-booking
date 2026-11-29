@@ -12,6 +12,8 @@ class WorkScheduleResponse(BaseModel):
     break_end: time | None = None
     is_day_off: bool
 
+    model_config = {"from_attributes": True}
+
 
 class WorkScheduleSave(BaseModel):
     day_of_week: str = Field(min_length=1, max_length=50)
@@ -44,6 +46,8 @@ class ClosedPeriodResponse(BaseModel):
     start_time: time | None = None
     end_time: time | None = None
     all_day: bool
+
+    model_config = {"from_attributes": True}
 
 
 class ClosedPeriodCreate(BaseModel):

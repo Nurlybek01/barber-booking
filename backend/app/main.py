@@ -10,7 +10,7 @@ from app.catalog.router import router as catalog_router
 from app.clients.router import router as clients_router
 from app.core.config import FRONTEND_URL
 from app.db.database import SessionLocal, engine, ensure_database_schema
-from app.db.models import Base, Staff, WorkSchedule
+from app.db.models import Base, Master, Service, Staff, WorkSchedule
 from app.auth.service import hash_password
 from app.core.config import DEMO_STAFF_LOGIN, DEMO_STAFF_PASSWORD
 from app.masters.router import router as masters_router
@@ -52,6 +52,26 @@ async def lifespan(_: FastAPI):
                         "Суббота",
                         "Воскресенье",
                     )
+                ]
+            )
+            db.commit()
+        if db.query(Master).count() == 0:
+            db.add_all(
+                [
+                    Master(name="Алексей", is_active=True),
+                    Master(name="Алия", is_active=True),
+                ]
+            )
+            db.commit()
+        if db.query(Service).count() == 0:
+            db.add_all(
+                [
+                    Service(name="Мужская стрижка", price=3000, duration_minutes=60, is_active=True),
+                    Service(name="Стрижка машинкой", price=2000, duration_minutes=30, is_active=True),
+                    Service(name="Стрижка и оформление бороды", price=5000, duration_minutes=90, is_active=True),
+                    Service(name="Женская стрижка", price=5000, duration_minutes=60, is_active=True),
+                    Service(name="Стрижка и укладка", price=7000, duration_minutes=90, is_active=True),
+                    Service(name="Укладка волос", price=4000, duration_minutes=45, is_active=True),
                 ]
             )
             db.commit()

@@ -70,3 +70,5 @@ class BookingResponse(BaseModel):
     starts_at: datetime
     ends_at: datetime
     status: str
+
+    model_config = {"from_attributes": True}
