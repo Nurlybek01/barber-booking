@@ -1,4 +1,9 @@
-from datetime import time
+import secrets
+from datetime import datetime, timedelta
+
+from sqlalchemy.orm import Session
+
+from app.db.models import Booking
 
 
 def intervals_overlap(
@@ -8,3 +13,14 @@ def intervals_overlap(
     second_end: time,
 ) -> bool:
     return first_start < second_end and second_start < first_end
+
+
+def normalize_phone(phone: str) -> str:
+    return "".join(character for character in phone if character.isdigit())
+
+
+def generate_booking_code(db: Session) -> str:
+    while True:
+        code = f"BK-{secrets.token_hex(4).upper()}"
+        if db.query(Booking).filter(Booking.code == code).first() is None:
+            return code
