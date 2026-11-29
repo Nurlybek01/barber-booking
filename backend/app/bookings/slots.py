@@ -2,6 +2,7 @@ from datetime import date, datetime, timedelta
 
 from sqlalchemy.orm import Session
 
+from app.bookings.service import is_cancelled_status
 from app.db.models import Booking, ClosedPeriod, Master, Service, WorkSchedule
 
 
@@ -123,11 +124,9 @@ def is_interval_available(
 
     query = db.query(Booking).filter(
         Booking.master_id == master_id,
-        Booking.status != "cancelled",
         Booking.starts_at < ends_at,
         Booking.ends_at > starts_at,
     )
     if exclude_booking_id is not None:
         query = query.filter(Booking.id != exclude_booking_id)
-    occupied = query.first()
-    return occupied is None
+    return not any(not is_cancelled_status(booking.status) for booking in query.all())

@@ -24,8 +24,10 @@ import {
   createStaffBooking,
   getSlots,
   getStaffBookings,
+  lookupBooking,
   updateStaffBooking,
 } from "./api/bookings";
+import { ApiError } from "./api/client";
 
 type Hall = "Мужской зал" | "Женский зал";
 type Service = { id: number; name: string; duration: string; price: number; hall: Hall };
@@ -54,6 +56,12 @@ function normalizePhone(phone: string): string {
   return phone.replace(/\D/g, "");
 }
 
+function isCancelledBooking(status: string): boolean {
+  return ["cancelled", "canceled", "отменена", "отменено", "отменен"].includes(
+    status.trim().toLocaleLowerCase("ru-RU").replace(/ё/g, "е"),
+  );
+}
+
 const initialWorkDays: WorkDay[] = [
   { day: "Понедельник", start: "10:00", end: "15:00", breakStart: "13:20", breakEnd: "14:00", isDayOff: false },
   { day: "Вторник", start: "", end: "", breakStart: "", breakEnd: "", isDayOff: true },
@@ -63,14 +71,19 @@ const initialWorkDays: WorkDay[] = [
   { day: "Суббота", start: "10:00", end: "18:00", breakStart: "13:20", breakEnd: "14:00", isDayOff: false },
   { day: "Воскресенье", start: "10:00", end: "18:00", breakStart: "13:20", breakEnd: "14:00", isDayOff: false },
 ];
-const dates = [
-  { day: "Среда", value: "2026-10-21" },
-  { day: "Четверг", value: "2026-10-22" },
-  { day: "Пятница", value: "2026-10-23" },
-  { day: "Суббота", value: "2026-10-24" },
-  { day: "Воскресенье", value: "2026-10-25" },
-  { day: "Понедельник", value: "2026-10-26" },
-];
+function getBookingDates(): { day: string; value: string }[] {
+  const today = new Date();
+  return Array.from({ length: 22 }, (_, offset) => {
+    const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() + offset, 12);
+    const day = new Intl.DateTimeFormat("ru-RU", { weekday: "long" }).format(date);
+    const value = [
+      date.getFullYear(),
+      String(date.getMonth() + 1).padStart(2, "0"),
+      String(date.getDate()).padStart(2, "0"),
+    ].join("-");
+    return { day: day[0].toLocaleUpperCase("ru-RU") + day.slice(1), value };
+  });
+}
 const adminLinks = [
   { to: "/admin/dashboard", label: "Расписание" },
   { to: "/admin/bookings", label: "Записи" },
@@ -138,8 +151,9 @@ function BookingPage({ services, masters, onCreate }: { services: Service[]; mas
   const [phone, setPhone] = useState("");
   const [error, setError] = useState("");
   const [availableTimes, setAvailableTimes] = useState<string[]>([]);
+  const bookingDates = getBookingDates();
   const hasMissingFields = !serviceId || !masterId || !date || !time || !name.trim() || !phone.trim();
-  const showRequiredError = Boolean(error) && hasMissingFields;
+  const showRequiredError = error === "required" && hasMissingFields;
   useEffect(() => {
     setAvailableTimes([]);
     setTime("");
@@ -152,6 +166,7 @@ function BookingPage({ services, masters, onCreate }: { services: Service[]; mas
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setError("");
     const service = services.find((item) => item.id === Number(serviceId));
     const master = masters.find((item) => item.id === Number(masterId));
     if (!service || !master || !date || !time || !name.trim() || !phone.trim()) {
@@ -183,22 +198,35 @@ function BookingPage({ services, masters, onCreate }: { services: Service[]; mas
       };
       onCreate(booking);
       navigate("/booking/success", { state: { booking } });
-    } catch {
-      setError("Выбранное время недоступно");
+    } catch (requestError) {
+      if (requestError instanceof ApiError && requestError.status === 409) {
+        setError("occupied");
+      } else {
+        setError("request-failed");
+      }
     }
   }
+
+  const errorMessage = error === "required"
+    ? "Заполните обязательные поля"
+    : error === "occupied"
+      ? "Это время уже занято. Пожалуйста, выберите другой свободный слот."
+      : error === "request-failed"
+        ? "Не удалось создать запись. Попробуйте ещё раз."
+        : "";
 
   return (
     <main className="container narrow">
       <PageHeading eyebrow="ОНЛАЙН-ЗАПИСЬ" title="Записаться" subtitle="Выберите параметры записи." />
       <form className="card form-card" onSubmit={submit}>
-        <label className={showRequiredError && !serviceId ? "field-invalid" : ""}>Услуга<select aria-invalid={showRequiredError && !serviceId} value={serviceId} onChange={(event) => { setServiceId(event.target.value); setTime(""); }}><option value="">Выберите услугу</option>{(["Мужской зал", "Женский зал"] as const).map((hall) => <optgroup label={hall} key={hall}>{services.filter((service) => service.hall === hall).map((service) => <option key={service.id} value={service.id}>{service.name} — {service.price ? formatPrice(service.price) : "XXXX ₸"}</option>)}</optgroup>)}</select></label>
-        <label className={showRequiredError && !masterId ? "field-invalid" : ""}>Мастер<select aria-invalid={showRequiredError && !masterId} value={masterId} onChange={(event) => setMasterId(event.target.value)}><option value="">Выберите мастера</option>{masters.map((master) => <option key={master.id} value={master.id}>{master.name}</option>)}</select></label>
-        <label className={showRequiredError && !date ? "field-invalid" : ""}>Дата<select aria-invalid={showRequiredError && !date} value={date} onChange={(event) => { setDate(event.target.value); setTime(""); }}><option value="">Выберите дату</option>{dates.map((item) => <option key={item.value} value={item.value}>{item.day}, {formatDate(item.value)}</option>)}</select></label>
-        <label className={showRequiredError && !time ? "field-invalid" : ""}>Время<select aria-invalid={showRequiredError && !time} value={time} onChange={(event) => setTime(event.target.value)} disabled={!date}><option value="">Выберите время</option>{availableTimes.map((item) => <option key={item}>{item}</option>)}</select></label>
-        <label className={showRequiredError && !name.trim() ? "field-invalid" : ""}>Имя<input aria-invalid={showRequiredError && !name.trim()} value={name} onChange={(event) => setName(event.target.value)} placeholder="Имя Клиента" /></label>
-        <label className={showRequiredError && !phone.trim() ? "field-invalid" : ""}>Телефон<input aria-invalid={showRequiredError && !phone.trim()} type="tel" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="+7 XXX XXX XX XX" /></label>
-        <p className="form-message" role={showRequiredError ? "alert" : undefined}>{showRequiredError ? "Заполните обязательные поля" : "Заполните все поля, чтобы записаться"}</p>
+        <label className={showRequiredError && !serviceId ? "field-invalid" : ""}>Услуга<select aria-invalid={showRequiredError && !serviceId} value={serviceId} onChange={(event) => { setServiceId(event.target.value); setTime(""); setError(""); }}><option value="">Выберите услугу</option>{(["Мужской зал", "Женский зал"] as const).map((hall) => <optgroup label={hall} key={hall}>{services.filter((service) => service.hall === hall).map((service) => <option key={service.id} value={service.id}>{service.name} — {service.price ? formatPrice(service.price) : "XXXX ₸"}</option>)}</optgroup>)}</select></label>
+        <label className={showRequiredError && !masterId ? "field-invalid" : ""}>Мастер<select aria-invalid={showRequiredError && !masterId} value={masterId} onChange={(event) => { setMasterId(event.target.value); setTime(""); setError(""); }}><option value="">Выберите мастера</option>{masters.map((master) => <option key={master.id} value={master.id}>{master.name}</option>)}</select></label>
+        <label className={showRequiredError && !date ? "field-invalid" : ""}>Дата<select aria-invalid={showRequiredError && !date} value={date} onChange={(event) => { setDate(event.target.value); setTime(""); setError(""); }}><option value="">Выберите дату</option>{bookingDates.map((item) => <option key={item.value} value={item.value}>{item.day}, {formatDate(item.value)}</option>)}</select></label>
+        <label className={showRequiredError && !time ? "field-invalid" : ""}>Время<select aria-invalid={showRequiredError && !time} value={time} onChange={(event) => { setTime(event.target.value); setError(""); }} disabled={!date}><option value="">Выберите время</option>{availableTimes.map((item) => <option key={item}>{item}</option>)}</select></label>
+        {serviceId && masterId && date && availableTimes.length === 0 && <p className="form-message" role="status">Нет свободного времени на выбранную дату.</p>}
+        <label className={showRequiredError && !name.trim() ? "field-invalid" : ""}>Имя<input aria-invalid={showRequiredError && !name.trim()} value={name} onChange={(event) => { setName(event.target.value); setError(""); }} placeholder="Имя Клиента" /></label>
+        <label className={showRequiredError && !phone.trim() ? "field-invalid" : ""}>Телефон<input aria-invalid={showRequiredError && !phone.trim()} type="tel" value={phone} onChange={(event) => { setPhone(event.target.value); setError(""); }} placeholder="+7 XXX XXX XX XX" /></label>
+        <p className={`form-message ${errorMessage ? "admin-add-error" : ""}`} role={errorMessage ? "alert" : undefined}>{errorMessage || "Заполните все поля, чтобы записаться"}</p>
         <button className="button form-submit" type="submit">Записаться</button>
       </form>
     </main>
@@ -246,38 +274,76 @@ function BookingSuccess() {
   return <main className="container narrow"><section className="card success-card"><span className="success-icon">✓</span><div className="eyebrow">ГОТОВО</div><h1>Запись создана</h1><div className="booking-detail-grid success-details"><Detail label="Услуга" value={booking.service} /><Detail label="Мастер" value={booking.master} /><Detail label="Дата" value={formatDate(booking.date)} /><Detail label="Время" value={booking.time} /></div><p>Код записи</p><strong className="booking-code">{booking.code}</strong><p className="success-note">Сохраните код: он понадобится для поиска и отмены записи</p><div className="success-actions"><Link className="button" to="/my-bookings">Мои записи</Link><Link className="button button-outline" to="/">На главную</Link></div></section></main>;
 }
 
-function MyBookings({ bookings, onCancel }: { bookings: Booking[]; onCancel: (booking: Booking) => void }) {
+function MyBookings({ onCancel }: { onCancel: (booking: Booking) => Promise<void> }) {
   const [phone, setPhone] = useState("");
   const [code, setCode] = useState("");
-  const [searched, setSearched] = useState(false);
   const [found, setFound] = useState<Booking | null>(null);
   const [pendingCancellation, setPendingCancellation] = useState<Booking | null>(null);
   const [cancelledMessage, setCancelledMessage] = useState(false);
+  const [searchError, setSearchError] = useState("");
+  const [cancellationError, setCancellationError] = useState("");
+  const [isSearching, setIsSearching] = useState(false);
+  const [isCancelling, setIsCancelling] = useState(false);
 
-  function search(event: FormEvent<HTMLFormElement>) {
+  async function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setSearched(true);
+    setIsSearching(true);
+    setFound(null);
     setPendingCancellation(null);
     setCancelledMessage(false);
-    setFound(bookings.find((booking) => normalizePhone(booking.phone) === normalizePhone(phone) && booking.code.toLowerCase() === code.trim().toLowerCase()) ?? null);
+    setSearchError("");
+    try {
+      const result = await lookupBooking(code.trim(), phone);
+      setFound({
+        id: result.id,
+        code: result.code,
+        client: result.client_name,
+        phone: result.phone,
+        service: result.service_name,
+        master: result.master_name,
+        date: result.starts_at.slice(0, 10),
+        time: result.starts_at.slice(11, 16),
+        endTime: result.ends_at.slice(11, 16),
+        status: isCancelledBooking(result.status) ? "Отменена" : "Подтверждена",
+      });
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) {
+        setSearchError("Запись не найдена. Проверьте номер телефона и код записи.");
+      } else {
+        setSearchError("Не удалось найти запись. Попробуйте ещё раз.");
+      }
+    } finally {
+      setIsSearching(false);
+    }
   }
 
-  function confirmCancellation() {
+  async function confirmCancellation() {
     if (!pendingCancellation) return;
-    onCancel(pendingCancellation);
-    setFound({ ...pendingCancellation, status: "Отменена" });
-    setPendingCancellation(null);
-    setCancelledMessage(true);
+    setIsCancelling(true);
+    setCancellationError("");
+    try {
+      await onCancel(pendingCancellation);
+      setFound({ ...pendingCancellation, status: "Отменена" });
+      setPendingCancellation(null);
+      setCancelledMessage(true);
+    } catch (error) {
+      setCancellationError(
+        error instanceof ApiError && error.status === 409
+          ? "Эта запись уже отменена."
+          : "Не удалось отменить запись. Попробуйте ещё раз.",
+      );
+    } finally {
+      setIsCancelling(false);
+    }
   }
 
   return (
     <main className="container narrow">
       <PageHeading eyebrow="МОИ ЗАПИСИ" title="Найти запись" subtitle="Введите номер телефона и код, полученный после оформления записи." />
-      <form className="card search-form" onSubmit={search}><label>Телефон<input type="tel" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="+7 XXX XXX XX XX" required /></label><label>Код записи<input value={code} onChange={(event) => setCode(event.target.value)} placeholder={bookingCode} required /></label><button className="button" type="submit">Найти</button></form>
-      {found && <article className="card found-booking"><div className="section-title"><h2>Запись {found.code}</h2><span className={`status ${found.status === "Отменена" ? "cancelled" : ""}`}>{found.status}</span></div><div className="booking-detail-grid"><Detail label="Клиент" value={found.client} /><Detail label="Услуга" value={found.service} /><Detail label="Мастер" value={found.master} /><Detail label="Дата и время" value={`${found.date}, ${found.time}`} /></div>{cancelledMessage && <p className="cancelled-message" role="status">Запись отменена</p>}{found.status !== "Отменена" && <button className="button button-danger" onClick={() => setPendingCancellation(found)}>Отменить запись</button>}</article>}
-      {searched && !found && <div className="card empty-message">Запись не найдена. Проверьте номер телефона и код записи</div>}
-      <p className="demo-hint">Демо-данные: телефон <b>+7 (700) 000-00-01</b>, код <b>{bookingCode}</b>.</p>
-      {pendingCancellation && <div className="dialog-backdrop"><section className="card cancel-dialog" role="dialog" aria-modal="true" aria-labelledby="cancel-dialog-title"><h2 id="cancel-dialog-title">Отменить запись?</h2><div className="booking-detail-grid"><Detail label="Услуга" value={pendingCancellation.service} /><Detail label="Мастер" value={pendingCancellation.master} /><Detail label="Дата" value={formatDate(pendingCancellation.date)} /><Detail label="Время" value={pendingCancellation.time} /></div><div className="dialog-actions"><button className="button button-outline" type="button" onClick={() => setPendingCancellation(null)}>Вернуться</button><button className="button" type="button" onClick={confirmCancellation}>Да, отменить</button></div></section></div>}
+      <form className="card search-form" onSubmit={search}><label>Телефон<input type="tel" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="+7 XXX XXX XX XX" required /></label><label>Код записи<input value={code} onChange={(event) => setCode(event.target.value)} placeholder="BK-XXXXXXXX" required /></label><button className="button" type="submit" disabled={isSearching}>{isSearching ? "Ищем..." : "Найти"}</button></form>
+      {searchError && <div className="card empty-message" role="alert">{searchError}</div>}
+      {found && <article className="card found-booking"><div className="section-title"><h2>Запись {found.code}</h2><span className={`status ${isCancelledBooking(found.status) ? "cancelled" : ""}`}>{found.status}</span></div><div className="booking-detail-grid"><Detail label="Клиент" value={found.client} /><Detail label="Услуга" value={found.service} /><Detail label="Мастер" value={found.master} /><Detail label="Дата и время" value={`${formatDate(found.date)}, ${found.time}`} /></div>{cancelledMessage && <p className="cancelled-message" role="status">Запись отменена</p>}{!isCancelledBooking(found.status) && <button className="button button-danger" onClick={() => { setPendingCancellation(found); setCancellationError(""); }}>Отменить запись</button>}</article>}
+      {pendingCancellation && <div className="dialog-backdrop"><section className="card cancel-dialog" role="dialog" aria-modal="true" aria-labelledby="cancel-dialog-title"><h2 id="cancel-dialog-title">Отменить запись?</h2><div className="booking-detail-grid"><Detail label="Услуга" value={pendingCancellation.service} /><Detail label="Мастер" value={pendingCancellation.master} /><Detail label="Дата" value={formatDate(pendingCancellation.date)} /><Detail label="Время" value={pendingCancellation.time} /></div>{cancellationError && <p className="form-message admin-add-error" role="alert">{cancellationError}</p>}<div className="dialog-actions"><button className="button button-outline" type="button" onClick={() => setPendingCancellation(null)} disabled={isCancelling}>Вернуться</button><button className="button" type="button" onClick={() => void confirmCancellation()} disabled={isCancelling}>{isCancelling ? "Отменяем..." : "Да, отменить"}</button></div></section></div>}
     </main>
   );
 }
@@ -340,7 +406,15 @@ function AdminDashboard({ bookings }: { bookings: Booking[] }) {
   );
 }
 
-function AdminBookings({ bookings, services, masters, onAdd, onEdit, onCancel }: { bookings: Booking[]; services: Service[]; masters: Master[]; onAdd: (booking: Booking) => void; onEdit: (booking: Booking) => void; onCancel: (id: number) => void }) {
+function AdminBookings({ bookings, services, masters, onAdd, onEdit, onCancel, onReschedule }: {
+  bookings: Booking[];
+  services: Service[];
+  masters: Master[];
+  onAdd: (booking: Booking) => void;
+  onEdit: (booking: Booking) => void;
+  onCancel: (id: number) => Promise<void>;
+  onReschedule: (id: number, startsAt: string) => Promise<void>;
+}) {
   const [phone, setPhone] = useState("");
   const [searchPhone, setSearchPhone] = useState("");
   const [isAddFormOpen, setIsAddFormOpen] = useState(false);
@@ -352,10 +426,19 @@ function AdminBookings({ bookings, services, masters, onAdd, onEdit, onCancel }:
   const [time, setTime] = useState("");
   const [formError, setFormError] = useState<"required" | "occupied" | "">("");
   const [addedMessage, setAddedMessage] = useState(false);
+  const [reschedulingBooking, setReschedulingBooking] = useState<Booking | null>(null);
+  const [rescheduleDate, setRescheduleDate] = useState("");
+  const [rescheduleTime, setRescheduleTime] = useState("");
+  const [rescheduleError, setRescheduleError] = useState("");
+  const [isRescheduling, setIsRescheduling] = useState(false);
+  const [cancellationTarget, setCancellationTarget] = useState<Booking | null>(null);
+  const [cancellationError, setCancellationError] = useState("");
+  const [isCancelling, setIsCancelling] = useState(false);
+  const bookingDates = getBookingDates();
   const filteredBookings = bookings.filter((booking) => normalizePhone(booking.phone).includes(searchPhone));
   const selectedService = services.find((service) => service.id === Number(serviceId));
   const selectedMaster = masters.find((master) => master.id === Number(masterId));
-  const selectedDate = dates.find((item) => item.value === date);
+  const selectedDate = bookingDates.find((item) => item.value === date);
   const duration = selectedService ? Number.parseInt(selectedService.duration, 10) : 0;
   const availableTimes = selectedDate && selectedMaster && duration
     ? getAvailableTimes(selectedDate.day, duration).filter((slot) => !hasBookingConflict(bookings, selectedMaster.name, date, slot, duration))
@@ -381,6 +464,53 @@ function AdminBookings({ bookings, services, masters, onAdd, onEdit, onCancel }:
   function closeAddForm() {
     setIsAddFormOpen(false);
     setFormError("");
+  }
+
+  function startRescheduling(booking: Booking) {
+    setReschedulingBooking(booking);
+    setRescheduleDate(booking.date);
+    setRescheduleTime(booking.time);
+    setRescheduleError("");
+  }
+
+  async function saveRescheduledBooking(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!reschedulingBooking || !rescheduleDate || !rescheduleTime) {
+      setRescheduleError("Выберите дату и время.");
+      return;
+    }
+
+    setIsRescheduling(true);
+    setRescheduleError("");
+    try {
+      await onReschedule(
+        reschedulingBooking.id,
+        `${rescheduleDate}T${rescheduleTime}:00`,
+      );
+      setReschedulingBooking(null);
+    } catch (error) {
+      setRescheduleError(
+        error instanceof ApiError && error.status === 409
+          ? "Это время занято. Запись осталась на прежнем месте — выберите другой свободный интервал."
+          : "Не удалось перенести запись. Попробуйте ещё раз.",
+      );
+    } finally {
+      setIsRescheduling(false);
+    }
+  }
+
+  async function confirmCancellation() {
+    if (!cancellationTarget) return;
+    setIsCancelling(true);
+    setCancellationError("");
+    try {
+      await onCancel(cancellationTarget.id);
+      setCancellationTarget(null);
+    } catch {
+      setCancellationError("Не удалось отменить запись. Попробуйте ещё раз.");
+    } finally {
+      setIsCancelling(false);
+    }
   }
 
   function saveBooking(event: FormEvent<HTMLFormElement>) {
@@ -431,19 +561,41 @@ function AdminBookings({ bookings, services, masters, onAdd, onEdit, onCancel }:
         <button className="button add-booking-button" type="button" onClick={openAddForm}>Добавить запись</button>
       </div>
       {addedMessage && <p className="saved-message booking-added-message" role="status">Запись добавлена</p>}
+      {reschedulingBooking && <form className="card form-card admin-add-form" onSubmit={saveRescheduledBooking}>
+        <h2 className="reschedule-heading">Перенос записи {reschedulingBooking.code}</h2>
+        <p className="reschedule-current">Текущее время: {formatDate(reschedulingBooking.date)}, {reschedulingBooking.time}</p>
+        <label>Новая дата<input type="date" value={rescheduleDate} onChange={(event) => setRescheduleDate(event.target.value)} required /></label>
+        <label>Новое время<input type="time" value={rescheduleTime} onChange={(event) => setRescheduleTime(event.target.value)} required /></label>
+        {rescheduleError && <p className="form-message admin-add-error" role="alert">{rescheduleError}</p>}
+        <div className="admin-add-actions">
+          <button className="button" type="submit" disabled={isRescheduling}>{isRescheduling ? "Сохраняем..." : "Перенести"}</button>
+          <button className="button button-outline" type="button" onClick={() => setReschedulingBooking(null)} disabled={isRescheduling}>Отмена</button>
+        </div>
+      </form>}
       {isAddFormOpen && <form className="card form-card admin-add-form" onSubmit={saveBooking} noValidate>
         <label className={formError === "required" && !clientName.trim() ? "field-invalid" : ""}>Имя клиента<input aria-invalid={formError === "required" && !clientName.trim()} value={clientName} onChange={(event) => { setClientName(event.target.value); setFormError(""); }} /></label>
         <label className={formError === "required" && !newPhone.trim() ? "field-invalid" : ""}>Телефон<input aria-invalid={formError === "required" && !newPhone.trim()} type="tel" value={newPhone} onChange={(event) => { setNewPhone(event.target.value); setFormError(""); }} placeholder="+7 XXX XXX XX XX" /></label>
         <label className={formError === "required" && !serviceId ? "field-invalid" : ""}>Услуга<select aria-invalid={formError === "required" && !serviceId} value={serviceId} onChange={(event) => { setServiceId(event.target.value); setTime(""); setFormError(""); }}><option value="">Выберите услугу</option>{services.map((service) => <option key={service.id} value={service.id}>{service.name}</option>)}</select></label>
         <label className={formError === "required" && !masterId ? "field-invalid" : ""}>Мастер<select aria-invalid={formError === "required" && !masterId} value={masterId} onChange={(event) => { setMasterId(event.target.value); setTime(""); setFormError(""); }}><option value="">Выберите мастера</option>{masters.map((master) => <option key={master.id} value={master.id}>{master.name}</option>)}</select></label>
-        <label className={formError === "required" && !date ? "field-invalid" : ""}>Дата<select aria-invalid={formError === "required" && !date} value={date} onChange={(event) => { setDate(event.target.value); setTime(""); setFormError(""); }}><option value="">Выберите дату</option>{dates.map((item) => <option key={item.value} value={item.value}>{item.day}, {formatDate(item.value)}</option>)}</select></label>
+        <label className={formError === "required" && !date ? "field-invalid" : ""}>Дата<select aria-invalid={formError === "required" && !date} value={date} onChange={(event) => { setDate(event.target.value); setTime(""); setFormError(""); }}><option value="">Выберите дату</option>{bookingDates.map((item) => <option key={item.value} value={item.value}>{item.day}, {formatDate(item.value)}</option>)}</select></label>
         <label className={formError === "required" && !time ? "field-invalid" : ""}>Доступное время<select aria-invalid={formError === "required" && !time} value={time} disabled={!selectedDate || !selectedMaster || !selectedService} onChange={(event) => { setTime(event.target.value); setFormError(""); }}><option value="">Выберите время</option>{availableTimes.map((slot) => <option key={slot} value={slot}>{slot}</option>)}</select></label>
         <p className={`form-message ${formError ? "admin-add-error" : ""}`} role={formError ? "alert" : undefined}>{formError === "required" ? "Заполните обязательные поля" : formError === "occupied" ? "Это время уже занято. Выберите другой интервал" : "Заполните все поля, чтобы добавить запись"}</p>
         <div className="admin-add-actions"><button className="button" type="submit">Сохранить</button><button className="button button-outline" type="button" onClick={closeAddForm}>Отмена</button></div>
       </form>}
       {filteredBookings.length > 0
-        ? <div className="card table-card"><DataTable headers={["Клиент", "Телефон", "Мастер", "Услуга", "Дата и время", "Статус", "Действия"]}>{filteredBookings.map((booking) => <tr key={booking.id}><td>{booking.client}</td><td>{booking.phone || "—"}</td><td>{booking.master}</td><td>{booking.service}</td><td>{formatDate(booking.date)}, {booking.time}</td><td><span className={`status ${booking.status === "Отменена" ? "cancelled" : ""}`}>{booking.status}</span></td><td className="actions-cell"><button className="table-action" onClick={() => onEdit(booking)}>Изменить</button><button className="table-action danger-text" onClick={() => onCancel(booking.id)}>Отменить</button></td></tr>)}</DataTable></div>
+        ? <div className="card table-card"><DataTable headers={["Клиент", "Телефон", "Мастер", "Услуга", "Дата и время", "Статус", "Действия"]}>{filteredBookings.map((booking) => <tr key={booking.id}><td>{booking.client}</td><td>{booking.phone || "—"}</td><td>{booking.master}</td><td>{booking.service}</td><td>{formatDate(booking.date)}, {booking.time}</td><td><span className={`status ${isCancelledBooking(booking.status) ? "cancelled" : ""}`}>{booking.status}</span></td><td className="actions-cell"><button className="table-action" onClick={() => startRescheduling(booking)} disabled={isCancelledBooking(booking.status)}>Перенести</button><button className="table-action" onClick={() => onEdit(booking)} disabled={isCancelledBooking(booking.status)}>Изменить</button><button className="table-action danger-text" onClick={() => { setCancellationTarget(booking); setCancellationError(""); }} disabled={isCancelledBooking(booking.status)}>Отменить</button></td></tr>)}</DataTable></div>
         : <div className="card schedule-empty">Записи не найдены</div>}
+      {cancellationTarget && <div className="dialog-backdrop">
+        <section className="card cancel-dialog" role="dialog" aria-modal="true" aria-labelledby="admin-cancel-title">
+          <h2 id="admin-cancel-title">Отменить запись?</h2>
+          <p>Запись {cancellationTarget.code} будет помечена как отменённая, а её время освободится.</p>
+          {cancellationError && <p className="form-message admin-add-error" role="alert">{cancellationError}</p>}
+          <div className="dialog-actions">
+            <button className="button button-outline" type="button" onClick={() => setCancellationTarget(null)} disabled={isCancelling}>Оставить запись</button>
+            <button className="button button-danger" type="button" onClick={() => void confirmCancellation()} disabled={isCancelling}>{isCancelling ? "Отменяем..." : "Да, отменить"}</button>
+          </div>
+        </section>
+      </div>}
     </AdminLayout>
   );
 }
@@ -457,7 +609,7 @@ function hasBookingConflict(bookings: Booking[], master: string, date: string, t
   const start = timeToMinutes(time);
   const end = start + duration;
   return bookings.some((booking) => {
-    if (booking.status === "Отменена" || booking.master !== master || booking.date !== date || !booking.endTime) return false;
+    if (isCancelledBooking(booking.status) || booking.master !== master || booking.date !== date || !booking.endTime) return false;
     const existingStart = timeToMinutes(booking.time);
     const existingEnd = timeToMinutes(booking.endTime);
     return start < existingEnd && end > existingStart;
@@ -581,7 +733,7 @@ function App() {
               date: startsAt.slice(0, 10),
               time: startsAt.slice(11, 16),
               endTime: endsAt.slice(11, 16),
-              status: booking.status === "cancelled" ? "Отменена" : "Подтверждена",
+              status: isCancelledBooking(String(booking.status)) ? "Отменена" : "Подтверждена",
             };
           }));
           setWorkDays((apiSchedule as unknown as Array<Record<string, unknown>>).map((day) => ({
@@ -603,10 +755,9 @@ function App() {
     }
   }, []);
 
-  function cancelBooking(id: number) {
-    void cancelStaffBooking(id)
-      .then(() => setBookings((current) => current.map((booking) => booking.id === id ? { ...booking, status: "Отменена" } : booking)))
-      .catch(() => {});
+  async function cancelBooking(id: number) {
+    await cancelStaffBooking(id);
+    setBookings((current) => current.map((booking) => booking.id === id ? { ...booking, status: "Отменена" } : booking));
   }
   function editBooking(booking: Booking) {
     const client = window.prompt("Имя клиента", booking.client);
@@ -661,10 +812,9 @@ function App() {
     <Route path="/" element={<Home services={services} masters={masters} />} />
     <Route path="/booking" element={<BookingPage services={services} masters={masters} onCreate={(booking) => setBookings((current) => [booking, ...current])} />} />
     <Route path="/booking/success" element={<BookingSuccess />} />
-    <Route path="/my-bookings" element={<MyBookings bookings={bookings} onCancel={(booking) => {
-      void cancelClientBooking(booking.code, booking.phone)
-        .then(() => setBookings((current) => current.map((item) => item.id === booking.id ? { ...item, status: "Отменена" } : item)))
-        .catch(() => {});
+    <Route path="/my-bookings" element={<MyBookings onCancel={async (booking) => {
+      await cancelClientBooking(booking.code, booking.phone);
+      setBookings((current) => current.map((item) => item.id === booking.id ? { ...item, status: "Отменена" } : item));
     }} />} />
     <Route path="/login" element={<Login />} />
     <Route path="/admin/dashboard" element={<AdminDashboard bookings={bookings} />} />
@@ -700,6 +850,20 @@ function App() {
       }}
       onEdit={editBooking}
       onCancel={cancelBooking}
+      onReschedule={async (bookingId, startsAt) => {
+        const updated = await updateStaffBooking(bookingId, { starts_at: startsAt });
+        const raw = updated as Record<string, unknown>;
+        const newStartsAt = String(raw.starts_at);
+        const newEndsAt = String(raw.ends_at);
+        setBookings((current) => current.map((booking) => booking.id === bookingId
+          ? {
+              ...booking,
+              date: newStartsAt.slice(0, 10),
+              time: newStartsAt.slice(11, 16),
+              endTime: newEndsAt.slice(11, 16),
+            }
+          : booking));
+      }}
     />} />
     <Route path="/admin/services" element={<AdminServices services={services} onAdd={addService} onEdit={editService} onDelete={(id) => {
       void deleteService(id)

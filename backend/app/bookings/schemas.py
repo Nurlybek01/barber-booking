@@ -60,6 +60,11 @@ class BookingCancel(BaseModel):
     phone: str = Field(min_length=5, max_length=30)
 
 
+class BookingLookup(BaseModel):
+    code: str = Field(min_length=1, max_length=50)
+    phone: str = Field(min_length=5, max_length=30)
+
+
 class BookingResponse(BaseModel):
     id: int
     code: str
@@ -72,3 +77,15 @@ class BookingResponse(BaseModel):
     status: str
 
     model_config = {"from_attributes": True}
+
+
+class BookingLookupResponse(BaseModel):
+    id: int
+    code: str
+    client_name: str
+    phone: str
+    master_name: str
+    service_name: str
+    starts_at: datetime
+    ends_at: datetime
+    status: str

@@ -6,6 +6,17 @@ from sqlalchemy.orm import Session
 from app.db.models import Booking
 
 
+def is_cancelled_status(status: str) -> bool:
+    normalized = status.strip().casefold().replace("ё", "е")
+    return normalized in {
+        "cancelled",
+        "canceled",
+        "отменена",
+        "отменено",
+        "отменен",
+    }
+
+
 def intervals_overlap(
     first_start: time,
     first_end: time,

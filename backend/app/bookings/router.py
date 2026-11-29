@@ -7,10 +7,12 @@ from app.auth.service import require_staff
 from app.bookings.schemas import (
     BookingCancel,
     BookingCreate,
+    BookingLookup,
+    BookingLookupResponse,
     BookingResponse,
     BookingUpdate,
 )
-from app.bookings.service import generate_booking_code, normalize_phone
+from app.bookings.service import generate_booking_code, is_cancelled_status, normalize_phone
 from app.bookings.slots import get_free_slots, is_interval_available
 from app.db.database import get_db
 from app.db.models import Booking, Master, Service
@@ -42,6 +44,35 @@ def read_slots(
             slot.isoformat()
             for slot in get_free_slots(db, master_id, service_id, target_date)
         ]
+    }
+
+
+@router.post("/lookup", response_model=BookingLookupResponse)
+def lookup_booking(payload: BookingLookup, db: Session = Depends(get_db)):
+    result = (
+        db.query(Booking, Master.name, Service.name)
+        .join(Master, Booking.master_id == Master.id)
+        .join(Service, Booking.service_id == Service.id)
+        .filter(Booking.code == payload.code.strip())
+        .first()
+    )
+    if result is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Запись не найдена")
+
+    booking, master_name, service_name = result
+    if normalize_phone(booking.phone) != normalize_phone(payload.phone):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Запись не найдена")
+
+    return {
+        "id": booking.id,
+        "code": booking.code,
+        "client_name": booking.client_name,
+        "phone": booking.phone,
+        "master_name": master_name,
+        "service_name": service_name,
+        "starts_at": booking.starts_at,
+        "ends_at": booking.ends_at,
+        "status": booking.status,
     }
 
 
@@ -89,7 +120,7 @@ def cancel_booking_by_code(
     booking = db.query(Booking).filter(Booking.code == code).first()
     if booking is None or normalize_phone(booking.phone) != phone:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Запись не найдена")
-    if booking.status == "cancelled":
+    if is_cancelled_status(booking.status):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Запись уже отменена")
     booking.status = "cancelled"
     db.commit()
@@ -134,6 +165,11 @@ def update_booking(
     _staff: str = Depends(require_staff),
 ):
     booking = get_booking(db, booking_id)
+    if is_cancelled_status(booking.status):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Нельзя перенести отменённую запись",
+        )
     master_id = payload.master_id if payload.master_id is not None else booking.master_id
     service_id = payload.service_id if payload.service_id is not None else booking.service_id
 
@@ -186,7 +222,7 @@ def staff_cancel_booking(
     _staff: str = Depends(require_staff),
 ):
     booking = get_booking(db, booking_id)
-    if booking.status == "cancelled":
+    if is_cancelled_status(booking.status):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Запись уже отменена")
     booking.status = "cancelled"
     db.commit()
