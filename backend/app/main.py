@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from datetime import time
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -8,8 +9,10 @@ from app.auth.router import router as auth_router
 from app.catalog.router import router as catalog_router
 from app.clients.router import router as clients_router
 from app.core.config import FRONTEND_URL
-from app.db.database import engine
-from app.db.models import Base
+from app.db.database import SessionLocal, engine, ensure_database_schema
+from app.db.models import Base, Staff, WorkSchedule
+from app.auth.service import hash_password
+from app.core.config import DEMO_STAFF_LOGIN, DEMO_STAFF_PASSWORD
 from app.masters.router import router as masters_router
 from app.schedule.router import router as schedule_router
 from app.services.router import router as services_router
@@ -18,6 +21,40 @@ from app.services.router import router as services_router
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(bind=engine)
+    ensure_database_schema()
+    with SessionLocal() as db:
+        staff = db.query(Staff).filter(Staff.username == DEMO_STAFF_LOGIN).first()
+        if staff is None:
+            db.add(
+                Staff(
+                    username=DEMO_STAFF_LOGIN,
+                    password_hash=hash_password(DEMO_STAFF_PASSWORD),
+                )
+            )
+            db.commit()
+        if db.query(WorkSchedule).count() == 0:
+            db.add_all(
+                [
+                    WorkSchedule(
+                        day_of_week=day,
+                        work_start=None if day == "Вторник" else time(10),
+                        work_end=None if day == "Вторник" else time(18),
+                        break_start=None if day == "Вторник" else time(13, 20),
+                        break_end=None if day == "Вторник" else time(14),
+                        is_day_off=day == "Вторник",
+                    )
+                    for day in (
+                        "Понедельник",
+                        "Вторник",
+                        "Среда",
+                        "Четверг",
+                        "Пятница",
+                        "Суббота",
+                        "Воскресенье",
+                    )
+                ]
+            )
+            db.commit()
     yield
 
 
