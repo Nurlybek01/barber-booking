@@ -41,3 +41,9 @@ npm run dev
 cd frontend && npm run build
 cd ../backend && pytest
 ```
+## Демо-вход сотрудника
+
+Логин: `gulnur`  
+Пароль: `qwerty`
+
+При входе фронтенд обращается к `POST /auth/login`. Токен сохраняется в `localStorage` и защищает страницы панели администратора.

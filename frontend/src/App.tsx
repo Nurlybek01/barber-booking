@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Link, NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
 type Hall = "Мужской зал" | "Женский зал";
 type Service = { id: number; name: string; duration: string; price: number; hall: Hall };
@@ -73,7 +73,11 @@ const adminLinks = [
 ];
 
 function Header() {
-  const isAdmin = useLocation().pathname.startsWith("/admin");
+  const location = useLocation();
+  const isAdmin = location.pathname.startsWith("/admin");
+  function logout() {
+    localStorage.removeItem("staff_token");
+  }
   return (
     <header className="topbar">
       <div className="topbar-inner">
@@ -83,7 +87,7 @@ function Header() {
           <NavLink to="/booking">Онлайн – запись</NavLink>
           <NavLink to="/my-bookings">Мои записи</NavLink>
         </nav>
-        <Link className="button button-small" to={isAdmin ? "/" : "/login"}>{isAdmin ? "Выйти" : "Вход сотрудника"}</Link>
+        <Link className="button button-small" to={isAdmin ? "/" : "/login"} onClick={isAdmin ? logout : undefined}>{isAdmin ? "Выйти" : "Вход сотрудника"}</Link>
       </div>
     </header>
   );
@@ -251,14 +255,37 @@ function Detail({ label, value }: { label: string; value: string }) {
 
 function Login() {
   const navigate = useNavigate();
-  function submit(event: FormEvent<HTMLFormElement>) {
+  const [login, setLogin] = useState("gulnur");
+  const [password, setPassword] = useState("qwerty");
+  const [error, setError] = useState("");
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    navigate("/admin/dashboard");
+    setError("");
+    try {
+      const response = await fetch("http://localhost:8000/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: login, password }),
+      });
+      if (!response.ok) {
+        setError("Неверный логин или пароль");
+        return;
+      }
+      const data = await response.json() as { access_token: string };
+      localStorage.setItem("staff_token", data.access_token);
+      navigate("/admin/dashboard");
+    } catch {
+      setError("Сервер авторизации недоступен");
+    }
   }
-  return <main className="container narrow"><PageHeading eyebrow="ПАНЕЛЬ СОТРУДНИКА" title="Вход" subtitle="Введите любые данные для входа в демо-панель." /><form className="card form-card" onSubmit={submit}><label>Логин<input placeholder="Логин" /></label><label>Пароль<input type="password" placeholder="Пароль" /></label><button className="button form-submit">Войти</button></form></main>;
+  return <main className="container narrow"><PageHeading eyebrow="ПАНЕЛЬ СОТРУДНИКА" title="Вход" subtitle="Авторизация сотрудника" /><form className="card form-card" onSubmit={submit}><label>Логин<input value={login} onChange={(event) => setLogin(event.target.value)} placeholder="Логин" /></label><label>Пароль<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Пароль" /></label>{error && <p className="form-message admin-add-error" role="alert">{error}</p>}<button className="button form-submit">Войти</button><p className="demo-hint">Демо-данные (информация показывается для демо): логин <b>gulnur</b>, пароль <b>qwerty</b>.</p></form></main>;
 }
 
 function AdminLayout({ title, children }: { title: string; children: React.ReactNode }) {
+  if (!localStorage.getItem("staff_token")) {
+    return <Navigate to="/login" replace />;
+  }
   return <main className="container admin-page"><PageHeading eyebrow="ПАНЕЛЬ СОТРУДНИКА" title={title} /><nav className="admin-nav">{adminLinks.map((link) => <NavLink key={link.to} to={link.to}>{link.label}</NavLink>)}</nav>{children}</main>;
 }
 
